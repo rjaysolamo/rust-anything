@@ -321,6 +321,11 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "posix_getppid(",
             "posix_getuid(",
             "posix_geteuid(",
+            // The identity of the running process, the whole set `posix_get*` reports on it:
+            // `posix_getpid`, `posix_getppid`, `posix_getuid`, `posix_geteuid`, `posix_getgid` and
+            // `posix_getegid`. Each reads which process is running rather than what it was given,
+            // so the recording holds this machine's ids, as Go's `os.Get*` set does above.
+            "posix_getegid(",
             "posix_getgid(",
             "posix_getlogin(",
             "posix_uname(",
@@ -3587,6 +3592,43 @@ function f(): string {
             checked += 1;
         }
         assert!(checked > 0, "no `process.` needle left to check");
+    }
+
+    #[test]
+    fn every_php_process_identity_call_reads_the_machine() {
+        // The one case this guards: `posix_getegid` was missing while its five siblings were
+        // listed, so a PHP function that read the effective group id came back ready. Named here
+        // once, so that dropping it from the list again fails, and not listed again below.
+        let egid = "function f($x) { return posix_getegid() . $x; }";
+        let why = reason(Lang::Php, &["x"], egid);
+        assert!(
+            why.as_deref()
+                .is_some_and(|why| why.contains("environment")),
+            "{why:?}"
+        );
+        // The list is the one place the rest of these names live, so the test walks it rather
+        // than naming them a second time.
+        let identity: Vec<&str> = environment(Lang::Php)
+            .iter()
+            .copied()
+            .filter(|needle| needle.starts_with("posix_get") && needle.ends_with('('))
+            .collect();
+        assert!(identity.len() > 5, "{identity:?}");
+        for needle in identity {
+            let name = call_name(needle);
+            let code = format!("function f($x) {{ return {name}() . $x; }}");
+            let why = reason(Lang::Php, &["x"], &code);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|why| why.contains("environment")),
+                "{name}: {why:?}"
+            );
+            // A longer name is another function, and so is the same name behind a prefix.
+            for longer in [format!("{name}x"), format!("my_{name}")] {
+                let code = format!("function f($x) {{ return {longer}() . $x; }}");
+                assert_eq!(reason(Lang::Php, &["x"], &code), None, "{longer}");
+            }
+        }
     }
 
     #[test]

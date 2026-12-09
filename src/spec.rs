@@ -310,7 +310,7 @@ pub fn approve(dir: &Path, cases: &[String]) -> Result<ApproveOutcome> {
         });
     }
     let file = dir.join(APPROVED);
-    std::fs::write(&file, serde_json::to_string_pretty(&approvals)? + "\n")
+    write_whole(&file, &(serde_json::to_string_pretty(&approvals)? + "\n"))
         .with_context(|| format!("writing {}", file.display()))?;
     Ok(ApproveOutcome {
         schema: crate::state::schema("spec-approve"),
@@ -319,6 +319,27 @@ pub fn approve(dir: &Path, cases: &[String]) -> Result<ApproveOutcome> {
         unchanged,
         forgotten,
     })
+}
+
+/// `path` holding all of `text`, or still holding what it had.
+///
+/// Writing in place empties the file first: an approve stopped between that and the write (Ctrl-C,
+/// a CI timeout, a full disk) leaves `spec/approved.json` empty, [`load_approvals`] reads an empty
+/// file as a parse error rather than as no approvals, and every later `spec approve` and `spec
+/// check` fails on `parsing …: EOF while parsing a value at line 1 column 0` — the approvals the
+/// user made are gone and nothing says so. The copy is renamed over `path` instead, as `state`
+/// writes `last-gate.json` and `gate` writes `tests.json`.
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.{seq}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -1025,6 +1046,57 @@ mod tests {
             again.approved.iter().any(|s| s.name == "count"),
             "the input changed, so the approval is new: {:?}",
             again.unchanged
+        );
+    }
+
+    /// A run stopped between emptying `spec/approved.json` and writing it (Ctrl-C, a CI timeout, a
+    /// full disk) must keep the approvals the last run saved. Without them [`load_approvals`] reads
+    /// the empty file as a parse error, so every later `spec approve` and `spec check` stops on
+    /// `parsing …: EOF while parsing a value at line 1 column 0`. `ulimit -f 0` stops the write the
+    /// way a killed run does: the file is emptied first, then nothing can be written to it.
+    #[cfg(unix)]
+    #[test]
+    fn an_approve_stopped_mid_write_keeps_the_approvals_it_had() {
+        // The other half: this test, run by the shell below with the app's folder to write into.
+        if let Some(dir) = std::env::var_os("RA_SPEC_WRITE_INTO") {
+            let _ = approve(Path::new(&dir), &[]);
+            return;
+        }
+        let root = crate::app::temp_dir("spec-stopped").unwrap();
+        let app = root.join("demo");
+        new_app(&app, Some("demo")).unwrap();
+        approve(&app, &[]).unwrap();
+        let path = app.join(APPROVED);
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            load_approvals(&app).is_ok(),
+            "the approval to start from reads"
+        );
+        let stopped = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "ulimit -f 0; exec \"$0\" --exact \
+                 spec::tests::an_approve_stopped_mid_write_keeps_the_approvals_it_had",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .env("RA_SPEC_WRITE_INTO", &app)
+            .output();
+        let Ok(stopped) = stopped else {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        };
+        let after = std::fs::read_to_string(&path).unwrap_or_default();
+        let still = load_approvals(&app);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            !stopped.status.success(),
+            "the shell did not stop the run (ulimit -f 0): {stopped:?}"
+        );
+        assert_eq!(after, before, "the stopped run cut the approvals short");
+        assert!(
+            still.is_ok(),
+            "the approvals no longer read after a stopped run: {:?}",
+            still.err().map(|e| format!("{e:#}"))
         );
     }
 

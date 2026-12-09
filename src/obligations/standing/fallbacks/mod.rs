@@ -625,14 +625,19 @@ fn render(out: &mut String, r: &Report) -> std::fmt::Result {
         if s.added == 0 {
             writeln!(
                 out,
-                "\nNothing new to store: {} holds {} entries already.",
-                s.path, s.total
+                "\nNothing new to store: {} holds {} {} already.",
+                s.path,
+                s.total,
+                entries(s.total)
             )?;
         } else {
             writeln!(
                 out,
-                "\nStored {} new entries in {} ({} in all): `app lift` stops on each until it is recorded or waived.",
-                s.added, s.path, s.total
+                "\nStored {} new {} in {} ({} in all): `app lift` stops on each until it is recorded or waived.",
+                s.added,
+                entries(s.added),
+                s.path,
+                s.total
             )?;
         }
     } else if !r.outside.is_empty() {
@@ -649,6 +654,15 @@ fn more_line(out: &mut String, total: usize) -> std::fmt::Result {
         writeln!(out, "  ... and {} more (see --json)", total - SHOWN)?;
     }
     Ok(())
+}
+
+/// The noun for a count of entries, chosen from the count itself: a report of one entry says
+/// "1 entry", and no count is ever left with the plural noun.
+fn entries(n: usize) -> &'static str {
+    match n {
+        1 => "entry",
+        _ => "entries",
+    }
 }
 
 #[cfg(test)]
@@ -1004,5 +1018,48 @@ mod tests {
         let ok = dir.join("ok.jsonl");
         std::fs::write(&ok, "x\n").unwrap();
         assert_eq!(read_journal(&ok).unwrap(), ("x\n".to_string(), false));
+    }
+
+    /// One entry is stored, then found already stored: both sentences name the count's own noun,
+    /// so the report of one entry reads "1 new entry" and "1 entry already", never "1 entries".
+    #[test]
+    fn the_write_report_of_one_entry_does_not_read_one_entries() {
+        let root = app_root("write-one", "cli");
+        let journal = root.join("journal.jsonl");
+        // The line is the entry's own, so the journal is written the way `--write` writes it.
+        let line = cli(&["deploy"], false, None, 0).entry.stored_line();
+        std::fs::write(&journal, format!("{line}\n")).unwrap();
+        let opts = |write| Options {
+            repo: &root,
+            journals: std::slice::from_ref(&journal),
+            write,
+            inputs: None,
+        };
+        let first = run(&opts(true)).unwrap();
+        let stored = first.stored.clone().expect("the entry is stored");
+        assert_eq!((stored.total, stored.added), (1, 1), "{stored:?}");
+        let again = run(&opts(true)).unwrap();
+        let stored = again.stored.clone().expect("the stored entry is reported");
+        assert_eq!((stored.total, stored.added), (1, 0), "{stored:?}");
+
+        // The line is picked by how it starts and compared whole: a word inserted into the
+        // sentence fails here, which a substring check would let through.
+        let line_of = |r: &Report, start: &str| {
+            text(r)
+                .lines()
+                .find(|l| l.starts_with(start))
+                .unwrap_or_else(|| panic!("no line starts with {start:?}: {r:?}"))
+                .to_string()
+        };
+        assert_eq!(
+            line_of(&first, "Stored"),
+            format!(
+                "Stored 1 new entry in {STORED_FILE} (1 in all): `app lift` stops on each until it is recorded or waived."
+            )
+        );
+        assert_eq!(
+            line_of(&again, "Nothing new to store:"),
+            format!("Nothing new to store: {STORED_FILE} holds 1 entry already.")
+        );
     }
 }

@@ -140,6 +140,14 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
 
     writeln!(out, "## Start here\n")?;
     if r.start_here.is_empty() {
+        // The units that export functions `bridge` keeps (#1402): the reason is the first note, and
+        // the per-unit details are only rendered for `start_here`, so the reason is said here. One
+        // list, from the same filter the sentence counts.
+        let kept: Vec<&UnitReport> = r
+            .units
+            .iter()
+            .filter(|u| u.status == Status::Caution && u.exports > 0 && u.bridgeable == 0)
+            .collect();
         if s.blocked > 0 {
             writeln!(
                 out,
@@ -152,22 +160,19 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
                 out,
                 "No unit to port first: every unit stays in the source language.\n"
             )?;
-        } else if r
-            .units
-            .iter()
-            .any(|u| u.status == Status::Caution && u.exports > 0 && u.bridgeable == 0)
-        {
-            // The units export functions, but `bridge` keeps each one (#1402): say why here, as
-            // the per-unit details are only rendered for `start_here`.
+        } else if !kept.is_empty() {
             writeln!(
                 out,
-                "No unit can be bridged as it is: these units export functions that stay in the source language.\n"
+                "No unit can be bridged as it is: {} that stay in the source language.\n",
+                // The count decides the whole phrase, not only the verb: one unit is "this unit
+                // exports functions", not "these units export functions".
+                if kept.len() == 1 {
+                    "this unit exports functions"
+                } else {
+                    "these units export functions"
+                }
             )?;
-            for u in r
-                .units
-                .iter()
-                .filter(|u| u.status == Status::Caution && u.exports > 0 && u.bridgeable == 0)
-            {
+            for u in &kept {
                 match u.notes.first() {
                     Some(note) => writeln!(out, "- `{}`: {note}", u.id)?,
                     None => writeln!(out, "- `{}`", u.id)?,
@@ -537,6 +542,40 @@ mod tests {
         assert_eq!(count(2, "line"), "2 lines");
         assert_eq!(count(1, "hot function"), "1 hot function");
         assert_eq!(count(7, "hot function"), "7 hot functions");
+    }
+
+    /// `## Start here` when nothing can be bridged: one kept unit is named in the singular, two in
+    /// the plural, as `map`'s "1 of these units has" already is (#1839).
+    #[test]
+    fn start_here_names_a_single_kept_unit_in_the_singular() {
+        // A function that takes a function is the reason `bridge` keeps every export of a unit.
+        let each = "export function each(items, fn) {\n  for (const item of items) fn(item);\n}\n";
+        let walk = "export function walk(items, fn) {\n  for (const item of items) fn(item);\n}\n";
+        let start = |files: &[(&str, &str)]| -> String {
+            let root = crate::app::temp_dir("start-here-kept").unwrap();
+            for (name, body) in files {
+                std::fs::write(root.join(name), body).unwrap();
+            }
+            let report = crate::analyze::analyze_lang(&root, Lang::Ts).unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+            let plan = markdown(&report, "kept units");
+            let (_, rest) = plan.split_once("## Start here\n").unwrap();
+            rest.split("## Order by package")
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        let one = start(&[("each.js", each)]);
+        assert!(
+            one.contains("this unit exports functions that stay in the source language"),
+            "{one}"
+        );
+        assert!(!one.contains("these units export"), "{one}");
+        let two = start(&[("each.js", each), ("walk.js", walk)]);
+        assert!(
+            two.contains("these units export functions that stay in the source language"),
+            "{two}"
+        );
     }
 
     #[test]
