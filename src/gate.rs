@@ -2366,7 +2366,7 @@ fn recording_check(
     })
 }
 
-fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
+fn lifted_checks(crate_dir: &Path, app: &str, opts: &GateOptions) -> Result<GateOutcome> {
     let target = crate::cache::target_for(crate_dir)?.dir;
     let mut checks =
         crate::batch_check::without_generated_test(crate_dir, || rust_checks(crate_dir, &target));
@@ -2383,7 +2383,7 @@ fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
         static_checks(
             crate_dir,
             &manifest,
-            &GateOptions::default(),
+            opts,
             &mut checks,
             &mut notes,
         );
@@ -2396,7 +2396,7 @@ fn lifted_checks(crate_dir: &Path, app: &str) -> Result<GateOutcome> {
             "error cases",
             "panics",
         ]);
-        if let Some(c) = recording_check(crate_dir, &manifest, &GateOptions::default(), &mut notes)
+        if let Some(c) = recording_check(crate_dir, &manifest, opts, &mut notes)
         {
             ran.push("recording");
             checks.push(c);
@@ -2441,7 +2441,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     }
     let _lock = crate::fuzz::RecordingLock::take_recovered(crate_dir)?;
     if let Some(app) = lifted_into(crate_dir) {
-        return lifted_checks(crate_dir, &app);
+        return lifted_checks(crate_dir, &app, opts);
     }
     let manifest = Manifest::load(crate_dir)?;
     harness::check_node_flags(None, None, node_args, &manifest)?;
