@@ -6446,6 +6446,50 @@ mod guard_tests {
             assert!(findings.is_empty(), "{inside}: {findings:?}");
         }
     }
+
+    #[test]
+    fn static_checks_honor_missing_baseline_acceptance_options() {
+        let (repo, dir) = unit_repo("gate-lifted-options", &[]);
+        crate::state::save(
+            &dir,
+            crate::state::LAST_GATE,
+            &serde_json::json!({"passed": true}),
+        );
+        let manifest = crate::bridge::Manifest::load(&dir).unwrap();
+
+        let mut checks = Vec::new();
+        let mut notes = Vec::new();
+        super::static_checks(
+            &dir,
+            &manifest,
+            &super::GateOptions::default(),
+            &mut checks,
+            &mut notes,
+        );
+        assert!(
+            checks.iter().any(|check| check.name == "tests baseline" && !check.passed),
+            "{checks:?}"
+        );
+
+        let opts = super::GateOptions {
+            accept_missing_baseline: Some("moved the crate".into()),
+            ..super::GateOptions::default()
+        };
+        checks.clear();
+        notes.clear();
+        super::static_checks(&dir, &manifest, &opts, &mut checks, &mut notes);
+        assert!(
+            checks.iter().all(|check| check.name != "tests baseline"),
+            "{checks:?}"
+        );
+        assert!(
+            notes.iter().any(|note| note.contains(
+                "accepted with --accept-missing-baseline: moved the crate"
+            )),
+            "{notes:?}"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
 }
 
 #[cfg(test)]
