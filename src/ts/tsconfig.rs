@@ -137,13 +137,10 @@ fn load_inner(
             _ => Vec::new(),
         };
         let mut config = Config::default();
-        for parent in extends.into_iter().filter(|parent| parent.starts_with('.')) {
-            let Some(mut target) = join_checked(dir, parent) else {
+        for parent in extends {
+            let Some(target) = resolve_extends(root, dir, parent) else {
                 continue;
             };
-            if !target.ends_with(".json") && !target.ends_with(".jsonc") {
-                target.push_str(".json");
-            }
             if let Some(parent) = load_inner(root, &target, depth + 1, visited, active) {
                 config.overlay(parent);
             }
@@ -183,6 +180,87 @@ fn load_inner(
     result
 }
 
+/// Resolve a relative config path or a package config using Node-style `node_modules` lookup.
+fn resolve_extends(root: &Path, dir: &str, parent: &str) -> Option<String> {
+    if parent.starts_with('.') {
+        let target = join_checked(dir, parent)?;
+        return resolve_config_file(root, "", &target);
+    }
+
+    let mut parts = parent.split('/');
+    let first = parts.next()?;
+    let package = if first.starts_with('@') {
+        format!("{first}/{}", parts.next()?)
+    } else {
+        first.to_string()
+    };
+    if package == "@/" || package.is_empty() {
+        return None;
+    }
+    let subpath = parts.collect::<Vec<_>>().join("/");
+    if !subpath.is_empty()
+        && subpath
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+
+    let mut current = dir.to_string();
+    loop {
+        let package_dir = join_checked(&current, &format!("node_modules/{package}"))?;
+        if root.join(&package_dir).is_dir() {
+            if !subpath.is_empty() {
+                if let Some(config) = resolve_config_file(root, &package_dir, &subpath) {
+                    return Some(config);
+                }
+            } else {
+                let manifest = root.join(&package_dir).join("package.json");
+                if let Ok(text) = std::fs::read_to_string(manifest)
+                    && let Ok(json) = json5::from_str::<Value>(&text)
+                    && let Some(config) = json["tsconfig"].as_str()
+                    && let Some(target) = resolve_config_file(root, &package_dir, config)
+                {
+                    return Some(target);
+                }
+                if let Some(config) = resolve_config_file(root, &package_dir, "tsconfig.json") {
+                    return Some(config);
+                }
+            }
+        }
+        if current.is_empty() {
+            return None;
+        }
+        current = current
+            .rsplit_once('/')
+            .map_or(String::new(), |(parent, _)| parent.to_string());
+    }
+}
+
+/// Resolve a config file, adding TypeScript's `.json` extension when needed.
+fn resolve_config_file(root: &Path, base: &str, path: &str) -> Option<String> {
+    let target = join_checked(base, path)?;
+    let candidate = root.join(&target);
+    if candidate.is_file() {
+        return Some(target);
+    }
+    if candidate.is_dir() {
+        let index = join_checked(&target, "tsconfig.json")?;
+        return root.join(&index).is_file().then_some(index);
+    }
+    if !target.ends_with(".json") && !target.ends_with(".jsonc") {
+        let json = format!("{target}.json");
+        if root.join(&json).is_file() {
+            return Some(json);
+        }
+        let jsonc = format!("{target}.jsonc");
+        if root.join(&jsonc).is_file() {
+            return Some(jsonc);
+        }
+    }
+    None
+}
+
 /// `dir/rel`, with `.` and `..` collapsed; returns `None` if `..` escapes above root.
 fn join_checked(dir: &str, rel: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
@@ -216,6 +294,80 @@ fn project_target(root: &Path, base: &str, target: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_scoped_package_extends_from_node_modules() {
+        let root = crate::app::temp_dir("package-tsconfig").unwrap();
+        let package = root.join("node_modules/@tsconfig/node20");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"extends":"@tsconfig/node20/tsconfig.json"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("tsconfig.json"),
+            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#,
+        )
+        .unwrap();
+
+        let aliases = PathAliases::nearest(&root, "");
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            aliases.candidates("@/math"),
+            ["node_modules/@tsconfig/node20/src/math"]
+        );
+    }
+
+    #[test]
+    fn resolves_package_root_using_package_json_tsconfig_field() {
+        let root = crate::app::temp_dir("package-tsconfig-field").unwrap();
+        let package = root.join("node_modules/shared-config");
+        std::fs::create_dir_all(package.join("configs")).unwrap();
+        std::fs::write(root.join("tsconfig.json"), r#"{"extends":"shared-config"}"#).unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"shared-config","tsconfig":"configs/base"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("configs/base.json"),
+            r#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#,
+        )
+        .unwrap();
+
+        let aliases = PathAliases::nearest(&root, "");
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            aliases.candidates("@/math"),
+            ["node_modules/shared-config/configs/src/math"]
+        );
+    }
+
+    #[test]
+    fn resolves_package_extends_from_the_nearest_ancestor_node_modules() {
+        let root = crate::app::temp_dir("nested-package-tsconfig").unwrap();
+        std::fs::create_dir_all(root.join("packages/app/src")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/shared-config")).unwrap();
+        std::fs::write(
+            root.join("packages/app/tsconfig.json"),
+            r#"{"extends":"shared-config"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("node_modules/shared-config/tsconfig.json"),
+            r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#,
+        )
+        .unwrap();
+
+        let aliases = PathAliases::nearest(&root, "packages/app/src");
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            aliases.candidates("@/math"),
+            ["node_modules/shared-config/src/math"]
+        );
+    }
 
     #[test]
     fn absolute_targets_in_jsonc_parent_stay_inside_project() {
