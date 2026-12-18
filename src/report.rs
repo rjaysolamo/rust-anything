@@ -635,7 +635,7 @@ mod tests {
         );
         assert!(
             output.contains(
-                r"| `left\\|right` (also `alias\\|name`) | yes | 1 | x\\|y | good | a\\|b c |"
+                r"| `left\|right` (also `alias\|name`) | yes | 1 | x\|y | good | a\|b c |"
             ),
             "{output}"
         );
