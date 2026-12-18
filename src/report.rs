@@ -82,9 +82,9 @@ fn whole_app(out: &mut String, w: &crate::whole_app::WholeApp) -> std::fmt::Resu
                 },
                 if d.declared { "yes" } else { "no" },
                 d.used_by,
-                d.crates.unwrap_or("?"),
+                table_cell(d.crates.unwrap_or("?")),
                 d.fit,
-                d.note
+                table_cell(d.note)
             )?;
         }
     }
@@ -335,9 +335,9 @@ fn render(out: &mut String, r: &Report, title: &str) -> std::fmt::Result {
                 "| `{}` | {} | {} | {} | {} |",
                 table_cell(&d.name),
                 d.used_by,
-                d.crates.unwrap_or("?"),
+                table_cell(d.crates.unwrap_or("?")),
                 d.fit,
-                d.note
+                table_cell(d.note)
             )?;
         }
         writeln!(out)?;
@@ -617,9 +617,9 @@ mod tests {
                 names: vec!["left|right".into(), "alias|name".into()],
                 declared: true,
                 used_by: 1,
-                crates: Some("x"),
+                crates: Some("x|y"),
                 fit: "good",
-                note: "n",
+                note: "a|b\nc",
                 tooling: false,
             }],
             pieces: Vec::new(),
@@ -634,7 +634,9 @@ mod tests {
             "{output}"
         );
         assert!(
-            output.contains(r"| `left\|right` (also `alias\|name`) | yes | 1 | x | good | n |"),
+            output.contains(
+                r"| `left\\|right` (also `alias\\|name`) | yes | 1 | x\\|y | good | a\\|b c |"
+            ),
             "{output}"
         );
     }
