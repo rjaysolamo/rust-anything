@@ -444,7 +444,16 @@ fn projects_writes_nothing_and_runs_no_project_command() {
         Command::new("git")
             .arg("-C")
             .arg(dir.0.join("py"))
-            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.com",
+            ])
             .args(args)
             .output()
             .unwrap()
