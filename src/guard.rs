@@ -1642,11 +1642,12 @@ mod tests {
         }
     }
 
-    fn check_at(dir: &Path, base: &str, accepted: &[String]) -> (Check, GateOptions, Vec<String>) {
+    fn check_at(dir: &Path, _base: &str, accepted: &[String]) -> (Check, GateOptions, Vec<String>) {
         let mut notes = Vec::new();
+        let base = git_line(dir, &["rev-parse", "HEAD"]).unwrap();
         let opts = GateOptions {
             trust: Trust {
-                base: Some(base.into()),
+                base: Some(base),
                 accepted: accepted.to_vec(),
                 reviewed: None,
             },
