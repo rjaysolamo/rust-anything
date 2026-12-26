@@ -244,6 +244,45 @@ fn sensitive_exchanges_and_failed_upstreams_never_become_golden_cases() {
 }
 
 #[test]
+fn pem_private_key_bodies_are_not_saved_as_replay_fixtures() {
+    const OK: &str = "HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\\r\\nok";
+    const PEM_BODY: &str = "-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----";
+    const PEM_RESPONSE: &str = concat!(
+        "HTTP/1.1 200 OK\\r\\nContent-Length: 68\\r\\n\\r\\n",
+        "-----BEGIN PRIVATE KEY-----\\nnot-a-real-key\\n-----END PRIVATE KEY-----"
+    );
+    let root = scratch("pem-private-key");
+    let out = root.join("session");
+    let (original, server) = upstream(vec![OK, PEM_RESPONSE]);
+    let (child, addr) = start(&out, original, 2, true);
+
+    let request_body = format!(
+        "POST /upload HTTP/1.1\\r\\nContent-Length: {}\\r\\n\\r\\n{}",
+        PEM_BODY.len(),
+        PEM_BODY
+    );
+    assert!(request(addr, &request_body).starts_with("HTTP/1.1 200"));
+    assert!(request(addr, "GET /download HTTP/1.1\\r\\n\\r\\n").starts_with("HTTP/1.1 200"));
+    assert_eq!(server.join().unwrap().len(), 2);
+
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let counts: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(counts["saved"], 0);
+    assert_eq!(counts["skipped"], 2);
+
+    let trace = std::fs::read_to_string(out.join("trace.jsonl")).unwrap();
+    assert!(!trace.contains("BEGIN PRIVATE KEY"));
+    assert_eq!(trace.lines().count(), 2);
+    assert_eq!(
+        std::fs::read_dir(out.join("rust/app-cases/http"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn replay_uses_the_captured_response_and_detects_a_changed_build() {
     let Some(py) = common::python() else { return };
     let root = scratch("replay");
