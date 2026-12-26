@@ -117,28 +117,28 @@ fn sensitive(text: &str) -> bool {
     });
     has_pem_private_key
         || [
-        "authorization",
-        "x-auth",
-        "auth-token",
-        "token",
-        "bearer ",
-        "secret",
-        "api-key",
-        "api_key",
-        "apikey",
-        "access_key",
-        "access-key",
-        "password",
-        "passwd",
-        "session",
-        "cookie",
-        "csrf",
-        "signature",
-        "private_key",
-        "private-key",
-    ]
-    .iter()
-    .any(|part| text.contains(part))
+            "authorization",
+            "x-auth",
+            "auth-token",
+            "token",
+            "bearer ",
+            "secret",
+            "api-key",
+            "api_key",
+            "apikey",
+            "access_key",
+            "access-key",
+            "password",
+            "passwd",
+            "session",
+            "cookie",
+            "csrf",
+            "signature",
+            "private_key",
+            "private-key",
+        ]
+        .iter()
+        .any(|part| text.contains(part))
 }
 
 fn skip_reason(incoming: &http::IncomingRequest, body: &[u8], resp: &Resp) -> Option<&'static str> {
