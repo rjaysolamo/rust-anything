@@ -110,7 +110,13 @@ fn method_name(method: &str) -> &'static str {
 // does not rely on this heuristic. Never replace a secret with a fake golden value.
 fn sensitive(text: &str) -> bool {
     let text = http::percent_decode(text).to_ascii_lowercase();
-    [
+    // PEM labels identify private keys without using the field-name markers below.
+    let has_pem_private_key = text.lines().any(|line| {
+        let line = line.trim();
+        line.starts_with("-----begin ") && line.ends_with(" private key-----")
+    });
+    has_pem_private_key
+        || [
         "authorization",
         "x-auth",
         "auth-token",
@@ -371,6 +377,56 @@ mod tests {
         assert!(sensitive("ProXY-Authorization"));
         assert!(sensitive(r#"{"password":"x"}"#));
         assert!(!sensitive("/items?page=1"));
+    }
+
+    #[test]
+    fn sensitive_detects_pem_private_key_labels_without_rejecting_prose() {
+        for label in [
+            "-----BEGIN PRIVATE KEY-----",
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "-----BEGIN EC PRIVATE KEY-----",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+        ] {
+            assert!(sensitive(label), "expected {label:?} to be sensitive");
+        }
+        assert!(!sensitive("The private key is stored securely."));
+    }
+
+    #[test]
+    fn capture_skips_pem_private_key_request_and_response_bodies() {
+        let incoming = http::IncomingRequest {
+            req: Req {
+                method: "POST".into(),
+                path: "/upload".into(),
+                headers: std::collections::BTreeMap::new(),
+                body: None,
+                body_base64: None,
+                body_file: None,
+            },
+            removed_headers: std::collections::BTreeMap::new(),
+        };
+        let pem = b"-----BEGIN PRIVATE KEY-----\nnot-a-real-key\n-----END PRIVATE KEY-----";
+        let ordinary_response = Resp {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            body: b"ok".to_vec(),
+        };
+        assert_eq!(
+            skip_reason(&incoming, pem, &ordinary_response),
+            Some("sensitive")
+        );
+
+        let ordinary_request = b"ordinary request";
+        let pem_response = Resp {
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            body: pem.to_vec(),
+        };
+        assert_eq!(
+            skip_reason(&incoming, ordinary_request, &pem_response),
+            Some("sensitive")
+        );
     }
 
     #[test]
